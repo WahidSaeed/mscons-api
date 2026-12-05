@@ -1,0 +1,62 @@
+# One BDEW release = one rule set. A new release is a new folder (or POST /rule-sets),
+# never an edit of this one: old messages must still validate against the old rules.
+rule_set:
+  message_type: MSCONS
+  mig_version: "2.5"          # UNH S009 DE0057
+  ahb_version: "3.2"
+  valid_from: 2026-04-01
+  valid_to: null
+
+# AHB ch. 3 "Overview of packages": a package applies only if its prerequisite holds.
+packages:
+  4: "[92]"   # substitute value (QTY 67)
+  5: "[93]"   # true value (QTY 220)
+  6: "[94]"   # QTY 201
+  7: "[95]"   # QTY 20
+  8: "[96]"   # provisional value (QTY Z18)
+
+# Condition texts (AHB 3.2, English translation). Used in error messages.
+conditions:
+  "1": "If requested via ORDERS"
+  "32": "If MP-ID in SG2 NAD+MS is in role NB"
+  "35": "If MP-ID in SG2 NAD+MS is in role MSB"
+  "67": "If it is the reference to an ORDERS"
+  "77": "If MP-ID in SG2 NAD+MR is the RB HKN-R"
+  "92": "If SG10 QTY DE6063 with value 67 (substitute value) is present"
+  "93": "If SG10 QTY DE6063 with value 220 (true value) is present"
+  "94": "If SG10 QTY DE6063 with value 201 is present"
+  "95": "If SG10 QTY DE6063 with value 20 is present"
+  "96": "If SG10 QTY DE6063 with value Z18 (provisional value) is present"
+  "111": "If SG10 DTM+9 DE2379 with value 303 is present in the same segment"
+  "113": "If SG7 RFF+AGK (configuration ID) is present"
+  "117": "Only MP-ID from the electricity sector"
+  "126": "If plausibility notes exist"
+  "127": "If a correction reason must be given"
+  "128": "If it is a reading that is not due to a change of the metering equipment or its configuration"
+  "129": "If it is a reading due to a change of the metering equipment or its configuration"
+  "130": "Within the same LIN the difference to DTM+60 / DTM+9 must be < 24 h (25 h summer→winter, 23 h winter→summer)"
+  "131": "If RFF+AGK (configuration ID) is not present"
+  "132": "If LOC+172 DE3225 is not present"
+  "133": "Within the same LIN, with DTM+9 in format 102, the CCYYMMDD parts must differ by exactly 0 or 1 day"
+  "134": "If SG10 DTM+9 DE2379 with value 102 is present in the same segment"
+  "135": "The CCYYMMDD part must be ≤ the CCYYMMDD part of DTM+137"
+  "155": "If the interchange file is exchanged for test purposes"
+  "494": "The date must be the creation time of the document or earlier"
+  "495": "The time must be ≤ the value of DTM+137"
+  "501": "Only OBIS codes marked with this Prüfidentifikator in the EDI@Energy OBIS code list"
+  "510": "Use the metering location ID"
+  "529": "Value from BGM+7 DE1004 of the ORDERS"
+  "538": "Reference only if the values were requested via ORDERS"
+  "541": "Correction reason after cancellation and replacement of an already sent value"
+  "553": "Value from BGM+Z34 DE1004 of the ORDERS that disputed the values"
+  "566": "Only OBIS codes the MSB sent for this reporting point in the previous master data exchange"
+  "567": "The configuration ID from the previous master data exchange"
+  "569": "For several readings of one metering location (e.g. HT/NT) repeat SG9 LIN"
+  "902": "Format: value ≥ 0"
+  "906": "Format: max. 3 decimal places"
+  "908": "Format: possible values 1 to n"
+  "918": "Format: UNOC characters; letters uppercase only"
+  "931": "Format: ZZZ = +00 (UTC)"
+  "951": "Format: metering point designation (33 characters)"
+  "2001": "Segment group only once per UNH"
+  "UB1": "Assumption: 00:00 German legal time (22:00 UTC summer / 23:00 UTC winter)"
