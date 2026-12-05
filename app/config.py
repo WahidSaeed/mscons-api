@@ -13,8 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 class Settings:
     database_path: Path
     rules_directory: Path
-    master_data_seed: Path
-    seed_on_startup: bool = True
+    master_data_file: Path
 
     @classmethod
     def from_environment(cls) -> Settings:
@@ -22,8 +21,7 @@ class Settings:
         return cls(
             database_path=Path(env("MSCONS_DB_PATH", str(PROJECT_ROOT / "data" / "mscons.db"))),
             rules_directory=Path(env("MSCONS_RULES_DIR", str(PROJECT_ROOT / "rules"))),
-            master_data_seed=Path(
-                env("MSCONS_MASTERDATA_SEED", str(PROJECT_ROOT / "seed" / "masterdata.yaml"))
+            master_data_file=Path(
+                env("MSCONS_MASTERDATA_FILE", str(PROJECT_ROOT / "masterdata" / "masterdata.yaml"))
             ),
-            seed_on_startup=env("MSCONS_SEED_ON_STARTUP", "true").lower() == "true",
         )

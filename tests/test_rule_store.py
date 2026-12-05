@@ -1,6 +1,6 @@
-"""Rules are data: YAML files, held in memory, reloaded on change, versioned by validity date."""
+"""Rules and master data are YAML files, held in memory, reloaded on change."""
 
-import copy
+import shutil
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -10,21 +10,18 @@ import yaml
 
 from app.config import PROJECT_ROOT
 from app.container import Container
+from app.masterdata.store import MasterDataFormatError, YamlMasterData
 from app.rules.loader import RuleSetFormatError, load_directory, parse_document
 from app.rules.store import RuleSetStore
 from tests.conftest import VALID_BODY, codes, interchange, replace
 
 RULES = PROJECT_ROOT / "rules" / "mscons_mig-2.5_ahb-3.2"
 RULE_SET_ID = "mscons_mig-2.5_ahb-3.2"
+MELO = "DE0000000000000000000000000000001"
 
 
-@pytest.fixture
-def document() -> dict[str, Any]:
-    return load_directory(RULES)
-
-
-def use_case_file(container: Container) -> Path:
-    return container.settings.rules_directory / RULE_SET_ID / "use-cases" / "13017.yaml"
+def use_case_file(container: Container, rule_set_id: str = RULE_SET_ID) -> Path:
+    return container.settings.rules_directory / rule_set_id / "use-cases" / "13017.yaml"
 
 
 def edit_yaml(path: Path, change: Any) -> None:
@@ -39,14 +36,14 @@ def drop_z83(use_case: dict[str, Any]) -> None:
     del z33["elements"][0]["codes"]["Z83"]
 
 
-def test_rule_set_is_loaded_from_the_yaml_files(
-    container: Container, document: dict[str, Any]
-) -> None:
-    stored = container.rule_sets.get(RULE_SET_ID)
+# -- rules ---------------------------------------------------------------------------------
+def test_rule_set_is_loaded_from_the_yaml_files(container: Container) -> None:
+    [stored] = container.rule_sets.list()
+    expected = parse_document(load_directory(RULES))
 
-    assert stored is not None
-    assert stored.mig == parse_document(document).mig
-    assert stored.use_cases == parse_document(document).use_cases
+    assert stored.id == RULE_SET_ID
+    assert stored.mig == expected.mig
+    assert stored.use_cases == expected.use_cases
 
 
 def test_rule_set_is_selected_by_validity_date(container: Container) -> None:
@@ -54,7 +51,8 @@ def test_rule_set_is_selected_by_validity_date(container: Container) -> None:
     assert container.rule_sets.find_for("MSCONS", "2.4", date(2026, 11, 1)) is None
 
 
-def test_invalid_condition_expression_is_rejected(document: dict[str, Any]) -> None:
+def test_invalid_condition_expression_is_rejected() -> None:
+    document = load_directory(RULES)
     document["use_cases"][0]["rules"][0]["condition"] = "[1] ∧"
 
     with pytest.raises(RuleSetFormatError, match="Invalid condition expression"):
@@ -99,19 +97,14 @@ def test_invalid_rules_at_startup_fail_fast(tmp_path: Path) -> None:
         RuleSetStore(tmp_path).list()
 
 
-def test_new_release_changes_validation_without_code_changes(
-    container: Container, document: dict[str, Any]
-) -> None:
-    """A later release valid from October replaces the rules for newer messages only."""
-    assert container.rule_sets.delete(RULE_SET_ID)
-
-    old_release = copy.deepcopy(document)
-    old_release["rule_set"]["valid_to"] = "2026-09-30"
-    new_release = copy.deepcopy(document)
-    new_release["rule_set"].update(ahb_version="3.3", valid_from="2026-10-01")
-    drop_z83(new_release["use_cases"][0])
-    container.rule_sets.add(old_release)
-    added = container.rule_sets.add(new_release)
+def test_new_release_is_a_new_folder_and_applies_by_date(container: Container) -> None:
+    """AHB 3.3 valid from October: newer messages use it, older ones keep AHB 3.2."""
+    rules = container.settings.rules_directory
+    edit_yaml(rules / RULE_SET_ID / "ruleset.yaml", _valid_to("2026-09-30"))
+    new_id = "mscons_mig-2.5_ahb-3.3"
+    shutil.copytree(rules / RULE_SET_ID, rules / new_id)
+    edit_yaml(rules / new_id / "ruleset.yaml", _release("3.3", "2026-10-01"))
+    edit_yaml(use_case_file(container, new_id), drop_z83)
 
     november = container.processor.process(interchange())
     september_body = replace(VALID_BODY, "DTM+137", "DTM+137:202609010600?+00:303")
@@ -119,13 +112,49 @@ def test_new_release_changes_validation_without_code_changes(
     september_body = replace(september_body, "DTM+7", "DTM+7:202608312200?+00:303")
     september = container.processor.process(interchange(september_body))
 
-    assert added.id == "mscons_mig-2.5_ahb-3.3"
-    assert (container.settings.rules_directory / added.id / "use-cases" / "13017.yaml").is_file()
     assert codes(november) == ["CODE_NOT_ALLOWED"]  # AHB 3.3 rules
     assert september.valid  # AHB 3.2 rules still apply to older messages
 
 
-def test_delete_cannot_leave_the_rules_folder(container: Container) -> None:
-    assert not container.rule_sets.delete("..")
-    assert not container.rule_sets.delete("does-not-exist")
-    assert container.rule_sets.get(RULE_SET_ID) is not None
+def _valid_to(day: str) -> Any:
+    return lambda content: content["rule_set"].update(valid_to=day)
+
+
+def _release(ahb_version: str, valid_from: str) -> Any:
+    return lambda content: content["rule_set"].update(
+        ahb_version=ahb_version, valid_from=valid_from, valid_to=None
+    )
+
+
+# -- master data ---------------------------------------------------------------------------
+def test_edited_master_data_applies_without_restart(container: Container) -> None:
+    """Condition [566]: only OBIS codes known from the master data exchange are allowed."""
+    other_obis = interchange(replace(VALID_BODY, "PIA", "PIA+5+1-0?:2.8.0:SRW"))
+    assert "CONDITION_VIOLATED" in codes(container.processor.process(other_obis))
+
+    edit_yaml(container.settings.master_data_file, _allow_obis(MELO, "1-0:2.8.0"))
+
+    assert container.processor.process(other_obis).valid
+
+
+def test_broken_master_data_keeps_the_last_valid_version(container: Container) -> None:
+    container.settings.master_data_file.write_text("metering_locations: [{}]", encoding="utf-8")
+
+    assert container.processor.process(interchange()).valid
+    assert container.master_data.last_error is not None
+
+
+def test_invalid_master_data_at_startup_fails_fast(tmp_path: Path) -> None:
+    path = tmp_path / "masterdata.yaml"
+    path.write_text("market_partners: [{role: LF}]", encoding="utf-8")
+
+    with pytest.raises(MasterDataFormatError):
+        YamlMasterData(path).load()
+
+
+def _allow_obis(melo_id: str, code: str) -> Any:
+    def change(content: dict[str, Any]) -> None:
+        location = next(m for m in content["metering_locations"] if m["melo_id"] == melo_id)
+        location["obis_codes"].append(code)
+
+    return change

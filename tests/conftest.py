@@ -63,12 +63,18 @@ def _copy_of_rules(tmp_path: Path) -> Path:
     return Path(shutil.copytree(PROJECT_ROOT / "rules", tmp_path / "rules"))
 
 
+def _copy_of_master_data(tmp_path: Path) -> Path:
+    folder = tmp_path / "masterdata"
+    folder.mkdir()
+    return Path(shutil.copy(PROJECT_ROOT / "masterdata" / "masterdata.yaml", folder))
+
+
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return Settings(
         database_path=tmp_path / "test.db",
         rules_directory=_copy_of_rules(tmp_path),
-        master_data_seed=PROJECT_ROOT / "seed" / "masterdata.yaml",
+        master_data_file=_copy_of_master_data(tmp_path),
     )
 
 

@@ -4,11 +4,12 @@ A REST API that **parses and validates BDEW MSCONS** interchanges (MIG 2.5 / AHB
 them as JSON, both as a **generic segment structure** and as a **readable business view**
 (location, OBIS code, quantity, time).
 
-* Python 3.12+, FastAPI, Pydantic v2, SQLite (standard library) for messages and master data
-* REST at **Richardson maturity level 2**: resources, HTTP verbs, precise status codes
-* **Rules are data**: MIG/AHB releases are YAML files under `rules/`, held in memory and
-  **reloaded automatically when a file changes** (no restart). They are versioned by validity
-  date and can also be imported at runtime (`POST /rule-sets`)
+* Python 3.12+, FastAPI, Pydantic v2, SQLite (standard library) for accepted messages
+* **Three endpoints**, REST at **Richardson maturity level 2**: resources, HTTP verbs, precise
+  status codes, RFC 9457 problem details
+* **Rules and master data are YAML**: MIG/AHB releases under `rules/` and `masterdata/masterdata.yaml`,
+  held in memory and **reloaded automatically when a file changes** (no restart). Rule sets are
+  versioned by validity date
 * 177 tests (incl. 86 message scenarios), `ruff` clean, `mypy --strict` clean
 
 ---
@@ -29,7 +30,7 @@ docker compose up --build                                  # http://localhost:80
 curl -i -X POST localhost:8000/mscons-messages \
      -H 'Content-Type: text/plain' --data-binary @samples/challenge_original.edi
 
-# the same file with UNT corrected: 201 Created + Location header
+# the same file with UNT corrected: 201 Created + the interchange as JSON
 curl -i -X POST localhost:8000/mscons-messages \
      -H 'Content-Type: text/plain' --data-binary @samples/challenge_fixed.edi
 
@@ -48,22 +49,15 @@ Run the checks: `uv run pytest`, `uv run ruff check app tests`, `uv run mypy`.
 
 ## API
 
-| Method & path | Purpose | Success | Errors |
-|---|---|---|---|
-| `POST /mscons-messages` | Receive an interchange (`text/plain` or `application/edifact`). Stored only if valid | `201` + `Location` | `400` empty body, `409` same sender + UNB reference already received, `415` media type, `422` invalid (problem details with all issues) |
-| `GET /mscons-messages` | List received interchanges | `200` | |
-| `GET /mscons-messages/{id}` | Parsed interchange | `200` | `404` |
-| `DELETE /mscons-messages/{id}` | Remove it | `204` | `404` |
-| `POST /validation-reports` | Validate without storing the message (dry run) | `201` + `Location` | `400`, `415` |
-| `GET /validation-reports/{id}` | A stored report | `200` | `404` |
-| `GET /rule-sets` | MIG/AHB releases (folders under `rules/`) | `200` | |
-| `POST /rule-sets` | Import a release (`application/yaml` or `application/json`); written as a new folder under `rules/` | `201` + `Location` | `409` exists, `415`, `422` invalid document |
-| `GET /rule-sets/{id}` | Release details (packages, condition texts) | `200` | `404` |
-| `GET /rule-sets/{id}/use-cases/{pruefi}` | The rule table of one Prüfidentifikator | `200` | `404` |
-| `DELETE /rule-sets/{id}` | Remove a release (deletes its folder) | `204` | `404` |
-| `PUT /market-partners/{mpId}` | Create (`201`) or replace (`200`) a market partner and its role | `201`/`200` | `422` |
-| `PUT /metering-locations/{meloId}` | Create or replace a metering location (meter number, OBIS codes) | `201`/`200` | `422` |
-| `GET` on both of the above | Read them | `200` | `404` |
+| Method & path              | Purpose                                                                                     | Success | Errors                                                                                                                     |
+| -------------------------- | ------------------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `POST /mscons-messages`    | Receive an interchange (`text/plain` or `application/edifact`). Accepted and stored only if valid | `201`   | `400` empty body, `409` same sender + UNB reference already accepted, `415` media type, `422` invalid (problem details with all issues) |
+| `POST /validation-reports` | Dry run: validate without storing, always returns the full report (`valid: true/false`)     | `200`   | `400`, `415`                                                                                                               |
+| `GET /health`              | Liveness; also shows a YAML edit that could not be loaded                                   | `200`   |                                                                                                                            |
+
+Accepted interchanges are stored only to recognise duplicates (`409`). Reading them back was left
+out on purpose: the challenge asks for EDIFACT in, JSON out, and the `201` response already
+contains the full JSON.
 
 Errors use **RFC 9457 Problem Details** (`application/problem+json`):
 
@@ -84,10 +78,10 @@ Errors use **RFC 9457 Problem Details** (`application/problem+json`):
 
 Every issue carries a **level**, matching the two kinds of reply in German market communication:
 
-| Level | Stages | Meaning |
-|---|---|---|
+| Level      | Stages                                                           | Meaning                                                             |
+| ---------- | ---------------------------------------------------------------- | ------------------------------------------------------------------- |
 | `CONTRL` | syntax, envelope, structure, format, unsupported message version | The interchange itself is broken: the whole interchange is rejected |
-| `APERAK` | AHB rules, partner check, unsupported Prüfidentifikator | Technically fine, but the business content breaks the AHB |
+| `APERAK` | AHB rules, partner check, unsupported Prüfidentifikator         | Technically fine, but the business content breaks the AHB           |
 
 `rejectionLevel` is the first level with an error (CONTRL is checked before APERAK); it is `null` for a
 valid interchange. No CONTRL/APERAK messages are sent; the level only classifies the issues.
@@ -148,7 +142,8 @@ Services (app/services) MessageService (use cases) → MsconsProcessor (pipeline
    │                app/ahb/conditions.py       what each condition number means (registry)
    └─ 6 Mapping     app/mscons/mapper.py        business view, labels from the rule set
    │
-Persistence             app/rules (rule sets), app/masterdata (UTILMD stand-in), app/storage.py
+Data                    app/rules + app/masterdata: YAML in memory, live reload (app/hot_reload.py)
+                        app/storage.py: accepted interchanges in SQLite (duplicate check)
 ```
 
 * The domain code (`edifact`, `mig`, `ahb`, `mscons`) does not import FastAPI or SQLite.
@@ -160,23 +155,25 @@ Persistence             app/rules (rule sets), app/masterdata (UTILMD stand-in),
 
 BDEW publishes new MIG/AHB versions about twice a year. The split is:
 
-| Where | What | Example |
-|---|---|---|
-| **YAML files** (`rules/*`, or `POST /rule-sets`) | segment tree, max repeats, formats, codes per use case, Muss/Soll/Kann, condition expressions, packages, condition texts, OBIS code list | `QTY 6063 = 67 allowed if "[35] ∨ ([32] ∧ [77])"` |
-| **Code** (`app/ahb/conditions.py`) | what a condition number *means* | `[92]` = "QTY qualifier is 67" |
+| Where                                                      | What                                                                                                                                     | Example                                               |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| **YAML files** (`rules/*`)                       | segment tree, max repeats, formats, codes per use case, Muss/Soll/Kann, condition expressions, packages, condition texts, OBIS code list | `QTY 6063 = 67 allowed if "[35] ∨ ([32] ∧ [77])"` |
+| **Code** (`app/ahb/conditions.py`)                 | what a condition number *means*                                                                                                        | `[92]` = "QTY qualifier is 67"                      |
 
 * A release that changes codes, statuses or which conditions apply is a **data change**. Only a
   brand-new condition number needs a small new function.
 * A rule set is chosen by **UNH version (DE0057)** + **message date (DTM+137)** within its
   validity period, so older messages are still checked against older rules
-  (see `tests/test_rule_store.py::test_new_release_changes_validation_without_code_changes`).
-* Rule files are reviewed in Git like code; the same format is accepted by `POST /rule-sets`.
-* **Live reload** (`app/rules/store.py`): before each lookup the store compares the YAML files'
+  (see `tests/test_rule_store.py::test_new_release_is_a_new_folder_and_applies_by_date`).
+* Rule files are reviewed in Git like code. A new release is a new folder.
+* **Live reload** (`app/hot_reload.py`, used by `app/rules/store.py` and
+  `app/masterdata/store.py`): before each lookup the store compares the YAML files'
   modification times and sizes with the last load and reloads if anything changed. Edit a file,
   send the next message, and the new rule applies; no restart. If an edit is invalid, the last
-  valid rules stay active, the error is logged and `GET /health` shows it until the file is fixed.
-  Invalid rules at startup stop the app (fail fast).
-  With `docker compose`, `rules/` is mounted from the host; on Docker Desktop for Mac an edit
+  valid version stays active, the error is logged and `GET /health` shows it until the file is fixed.
+  Invalid files at startup stop the app (fail fast). Master data (`masterdata/masterdata.yaml`,
+  used by [566]) works the same way.
+  With `docker compose`, `rules/` and `masterdata/` are mounted from the host; on Docker Desktop for Mac an edit
   becomes visible inside the container after up to ~0.5 s (file-sharing cache).
 * Changing what a condition number *means* is a Python change: run with `--reload` (as in the
   quick start) and uvicorn restarts on save.
@@ -260,12 +257,13 @@ app/
   mig/            MIG model, structure parser, format checks
   ahb/            AHB rules model, expression parser, conditions, validator
   mscons/         business model, mapper, date/time helpers
-  rules/          rule-set model, YAML/JSON loader, in-memory store with live reload
-  masterdata/     market partners and metering locations (UTILMD stand-in)
+  rules/          rule-set model, YAML loader, in-memory store with live reload
+  masterdata/     market partners and metering locations (UTILMD stand-in), YAML store
+  hot_reload.py   reload-on-change helper shared by both stores
   services/       processing pipeline and use cases
   container.py    composition root
 rules/            rule sets (one folder per release), the only place rules live
-seed/             demo master data
+masterdata/       demo master data (YAML, live reload)
 samples/          example interchanges
 tests/            unit, pipeline and API tests
 ```

@@ -1,7 +1,7 @@
 """Turns a rule-set document (YAML/JSON) into a validated ``RuleSet``.
 
-The document format is the same for the seed files in ``rules/`` and for
-``POST /rule-sets``, so a new BDEW release can be imported without a deployment.
+A rule set is a folder under ``rules/``: ``ruleset.yaml``, ``mig.yaml`` and ``use-cases/*.yaml``.
+A new BDEW release is a new folder, so it needs no code change and no deployment.
 """
 
 from __future__ import annotations

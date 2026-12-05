@@ -1,32 +1,25 @@
 """HTTP contract: resources, verbs and status codes (Richardson maturity level 2)."""
 
-import yaml
 from fastapi.testclient import TestClient
 
-from app.config import PROJECT_ROOT
-from app.rules.loader import load_directory
+from app.config import PROJECT_ROOT, Settings
 from tests.conftest import VALID_BODY, interchange, replace
 
 EDIFACT = {"Content-Type": "text/plain"}
 
 
-def test_valid_message_is_created_and_can_be_read(client: TestClient) -> None:
+def test_valid_message_is_accepted_and_returned_as_json(client: TestClient) -> None:
     response = client.post("/mscons-messages", content=interchange(), headers=EDIFACT)
 
     assert response.status_code == 201
-    location = response.headers["Location"]
     body = response.json()
-    assert location == f"/mscons-messages/{body['id']}"
+    assert body["id"]
     reading = body["messages"][0]["business"]["locations"][0]["lineItems"][0]
     assert reading["obisCode"] == "1-0:1.8.0"
     assert reading["values"][0]["quantity"] == "12345.6"
     assert reading["values"][0]["usageTime"] == "2026-10-31T23:00:00+00:00"
     assert body["messages"][0]["segments"][0]["tag"] == "UNH"
     assert body["interchange"]["preparedAt"] == "2026-11-01T06:00:00+00:00"
-
-    fetched = client.get(location)
-    assert fetched.status_code == 200
-    assert fetched.json() == body
 
 
 def test_invalid_message_is_rejected_with_problem_details(
@@ -65,19 +58,7 @@ def test_same_interchange_twice_is_a_conflict(client: TestClient) -> None:
     second = client.post("/mscons-messages", content=interchange(), headers=EDIFACT)
 
     assert second.status_code == 409
-    assert second.json()["existing"] == first.headers["Location"]
-
-
-def test_list_and_delete(client: TestClient) -> None:
-    location = client.post("/mscons-messages", content=interchange(), headers=EDIFACT).headers[
-        "Location"
-    ]
-
-    listing = client.get("/mscons-messages").json()
-    assert listing[0]["pruefidentifikators"] == ["13017"]
-    assert client.delete(location).status_code == 204
-    assert client.get(location).status_code == 404
-    assert client.delete(location).status_code == 404
+    assert second.json()["existingId"] == first.json()["id"]
 
 
 def test_wrong_media_type_and_empty_body(client: TestClient) -> None:
@@ -93,47 +74,29 @@ def test_wrong_media_type_and_empty_body(client: TestClient) -> None:
 def test_validation_report_is_a_dry_run(client: TestClient, original_test_file: str) -> None:
     response = client.post("/validation-reports", content=original_test_file, headers=EDIFACT)
 
-    assert response.status_code == 201
+    assert response.status_code == 200
     assert response.json()["valid"] is False
-    assert client.get(response.headers["Location"]).json()["issues"][0]["code"] == (
-        "UNT_COUNT_MISMATCH"
-    )
-    assert client.get("/mscons-messages").json() == []
+    assert response.json()["issues"][0]["code"] == "UNT_COUNT_MISMATCH"
+    # nothing was stored: the same interchange, once fixed, is still accepted
+    fixed = original_test_file.replace("UNT+16", "UNT+17")
+    assert client.post("/mscons-messages", content=fixed, headers=EDIFACT).status_code == 201
 
 
-def test_rule_sets_can_be_inspected(client: TestClient) -> None:
-    rule_sets = client.get("/rule-sets").json()
+def test_health_reports_a_broken_yaml_edit(client: TestClient, settings: Settings) -> None:
+    assert client.get("/health").json() == {"status": "ok"}
 
-    assert rule_sets[0]["ahbVersion"] == "3.2"
-    use_case = client.get(f"/rule-sets/{rule_sets[0]['id']}/use-cases/13017")
-    assert use_case.status_code == 200
-    assert any(rule["qualifier"] == "Z32" for rule in use_case.json()["rules"])
-    assert client.get(f"/rule-sets/{rule_sets[0]['id']}/use-cases/99999").status_code == 404
+    settings.master_data_file.write_text("market_partners: [unclosed", encoding="utf-8")
 
-
-def test_new_rule_set_can_be_imported_as_yaml(client: TestClient) -> None:
-    document = load_directory(PROJECT_ROOT / "rules" / "mscons_mig-2.5_ahb-3.2")
-    headers = {"Content-Type": "application/yaml"}
-
-    duplicate = client.post("/rule-sets", content=yaml.safe_dump(document), headers=headers)
-    document["rule_set"]["ahb_version"] = "3.3"
-    document["rule_set"]["valid_from"] = "2026-10-01"
-    created = client.post("/rule-sets", content=yaml.safe_dump(document), headers=headers)
-
-    assert duplicate.status_code == 409
-    assert created.status_code == 201
-    assert client.get(created.headers["Location"]).json()["ahbVersion"] == "3.3"
+    health = client.get("/health").json()
+    assert health["status"] == "ok"
+    assert "previous version still active" in health["masterData"]
 
 
-def test_master_data_put_is_idempotent(client: TestClient) -> None:
-    body = {"role": "NB", "name": "Grid operator"}
+def test_unknown_url_is_a_problem_document(client: TestClient) -> None:
+    response = client.get("/rule-sets")
 
-    first = client.put("/market-partners/9900000000099", json=body)
-    second = client.put("/market-partners/9900000000099", json=body)
-
-    assert (first.status_code, second.status_code) == (201, 200)
-    assert client.get("/market-partners/9900000000099").json()["role"] == "NB"
-    assert client.get("/market-partners/0000000000000").status_code == 404
+    assert response.status_code == 404
+    assert response.headers["content-type"] == "application/problem+json"
 
 
 def test_quantity_uses_the_decimal_mark_declared_in_una(client: TestClient) -> None:

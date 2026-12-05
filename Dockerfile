@@ -14,10 +14,9 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY app ./app
 COPY rules ./rules
-COPY seed ./seed
+COPY masterdata ./masterdata
 
-# rules/ is writable: POST /rule-sets saves new releases there as YAML folders
-RUN useradd --create-home appuser && mkdir /data && chown appuser /data && chown -R appuser /app/rules
+RUN useradd --create-home appuser && mkdir /data && chown appuser /data
 USER appuser
 VOLUME ["/data"]
 EXPOSE 8000

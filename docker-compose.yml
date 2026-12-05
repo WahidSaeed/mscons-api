@@ -5,7 +5,9 @@ services:
       - "8000:8000"
     volumes:
       - mscons-data:/data
-      - ./rules:/app/rules   # edit rules on the host; the API reloads them on the next request
+      # edit on the host; the API reloads them on the next request
+      - ./rules:/app/rules:ro
+      - ./masterdata:/app/masterdata:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s

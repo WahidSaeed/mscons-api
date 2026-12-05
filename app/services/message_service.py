@@ -1,4 +1,4 @@
-"""Use cases of the API: receive a message, validate without storing, read, delete."""
+"""Use cases of the API: receive a message, or validate it without storing (dry run)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,7 @@ from dataclasses import dataclass
 
 from app.services.processor import MsconsProcessor
 from app.services.report import ProcessingReport, build_report
-from app.storage import (
-    DuplicateInterchangeError,
-    MessageRepository,
-    StoredDocument,
-    ValidationReportRepository,
-)
+from app.storage import DuplicateInterchangeError, MessageRepository, StoredDocument
 
 
 @dataclass(frozen=True)
@@ -33,15 +28,9 @@ IngestOutcome = Accepted | Rejected | Duplicate
 
 
 class MessageService:
-    def __init__(
-        self,
-        processor: MsconsProcessor,
-        messages: MessageRepository,
-        reports: ValidationReportRepository,
-    ) -> None:
+    def __init__(self, processor: MsconsProcessor, messages: MessageRepository) -> None:
         self._processor = processor
         self._messages = messages
-        self._reports = reports
 
     def ingest(self, text: str) -> IngestOutcome:
         """Store the interchange only if it passes every check (like a positive CONTRL)."""
@@ -53,29 +42,12 @@ class MessageService:
             stored = self._messages.add(
                 result.interchange.sender_id or "",
                 result.interchange.control_reference or "",
-                _document(report),
+                report.model_dump(mode="json", by_alias=True),
             )
         except DuplicateInterchangeError as duplicate:
             return Duplicate(duplicate.existing_id)
         return Accepted(stored)
 
-    def validate(self, text: str) -> StoredDocument:
-        """Dry run: always produces a report, never stores the message itself."""
-        report = build_report(self._processor.process(text))
-        return self._reports.add(report.valid, _document(report))
-
-    def get(self, message_id: str) -> StoredDocument | None:
-        return self._messages.get(message_id)
-
-    def list(self) -> list[StoredDocument]:
-        return self._messages.list()
-
-    def delete(self, message_id: str) -> bool:
-        return self._messages.delete(message_id)
-
-    def get_report(self, report_id: str) -> StoredDocument | None:
-        return self._reports.get(report_id)
-
-
-def _document(report: ProcessingReport) -> dict[str, object]:
-    return report.model_dump(mode="json", by_alias=True)
+    def validate(self, text: str) -> ProcessingReport:
+        """Dry run: always returns the full report, never stores anything."""
+        return build_report(self._processor.process(text))

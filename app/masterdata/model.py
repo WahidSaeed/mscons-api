@@ -1,6 +1,6 @@
 """Master data the AHB refers to ("as transmitted in the previous master data exchange").
 
-In production this comes from UTILMD; here it is a small table that can be edited via the API.
+In production this comes from UTILMD; here it is `masterdata/masterdata.yaml` (`store.py`).
 """
 
 from __future__ import annotations

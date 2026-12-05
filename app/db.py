@@ -1,6 +1,7 @@
-"""SQLite access: master data, received messages and validation reports.
+"""SQLite holds only accepted interchanges, so the same interchange is not accepted twice.
 
-Rules are not stored here; they are YAML files under ``rules/`` (see ``app/rules/store.py``)."""
+Rules and master data are not stored here: they are YAML files, held in memory and reloaded on
+change (``app/rules/store.py``, ``app/masterdata/store.py``)."""
 
 from __future__ import annotations
 
@@ -10,26 +11,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 SCHEMA = """
--- master data (normally from UTILMD) --------------------------------------------------
-CREATE TABLE IF NOT EXISTS market_partner (
-    mp_id  TEXT PRIMARY KEY,
-    role   TEXT NOT NULL,
-    name   TEXT NOT NULL DEFAULT ''
-);
-
-CREATE TABLE IF NOT EXISTS metering_location (
-    melo_id           TEXT PRIMARY KEY,
-    meter_number      TEXT,
-    configuration_id  TEXT UNIQUE
-);
-
-CREATE TABLE IF NOT EXISTS metering_location_obis (
-    melo_id    TEXT NOT NULL REFERENCES metering_location(melo_id) ON DELETE CASCADE,
-    obis_code  TEXT NOT NULL,
-    PRIMARY KEY (melo_id, obis_code)
-);
-
--- received messages and validation reports --------------------------------------------
 CREATE TABLE IF NOT EXISTS mscons_message (
     id                 TEXT PRIMARY KEY,
     received_at        TEXT NOT NULL,
@@ -37,13 +18,6 @@ CREATE TABLE IF NOT EXISTS mscons_message (
     control_reference  TEXT NOT NULL,
     document           TEXT NOT NULL,
     UNIQUE (sender_id, control_reference)
-);
-
-CREATE TABLE IF NOT EXISTS validation_report (
-    id          TEXT PRIMARY KEY,
-    created_at  TEXT NOT NULL,
-    valid       INTEGER NOT NULL,
-    document    TEXT NOT NULL
 );
 """
 
@@ -61,7 +35,6 @@ class Database:
     def connect(self) -> Iterator[sqlite3.Connection]:
         connection = sqlite3.connect(self._path)
         connection.row_factory = sqlite3.Row
-        connection.execute("PRAGMA foreign_keys = ON")
         try:
             yield connection
             connection.commit()
