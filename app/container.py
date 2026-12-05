@@ -15,10 +15,9 @@ from app.storage import MessageRepository
 
 
 class Container:
-    def __init__(
-        self, settings: Settings, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
-    ) -> None:
+    def __init__(self, settings: Settings, clock: Callable[[], datetime] | None = None) -> None:
         self.settings = settings
+        clock = clock or (lambda: datetime.now(UTC))  # tests inject a fixed time
         self.database = Database(settings.database_path)
         self.rule_sets = RuleSetStore(settings.rules_directory)  # YAML, hot-reloaded
         self.master_data = YamlMasterData(settings.master_data_file)  # YAML, hot-reloaded

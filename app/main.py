@@ -26,11 +26,7 @@ Rules and master data are YAML files (`rules/`, one folder per BDEW release, and
 def create_app(
     settings: Settings | None = None, clock: Callable[[], datetime] | None = None
 ) -> FastAPI:
-    app_container = (
-        Container(settings or Settings.from_environment(), clock)
-        if clock
-        else Container(settings or Settings.from_environment())
-    )
+    app_container = Container(settings or Settings.from_environment(), clock)
     app_container.start()
 
     app = FastAPI(title="MSCONS API", version="1.0.0", description=DESCRIPTION)
