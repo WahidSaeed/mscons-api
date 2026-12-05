@@ -1,0 +1,242 @@
+"""AHB validation: applies one use case's rule table to a parsed message."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from enum import Enum, auto
+
+from app.ahb.conditions import ConditionEvaluator
+from app.ahb.context import EvaluationContext
+from app.ahb.expression import Truth
+from app.ahb.rules import (
+    INTERCHANGE_SCOPE,
+    MESSAGE_SCOPE,
+    ElementRule,
+    RuleStatus,
+    SegmentRule,
+)
+from app.edifact.syntax import Segment
+from app.mig.tree import GroupNode
+from app.validation_issues import Issue, Severity, Stage
+
+_ENVELOPE_TAGS = frozenset({"UNH", "UNT"})
+
+
+class Requirement(Enum):
+    REQUIRED = auto()
+    OPTIONAL = auto()
+    FORBIDDEN = auto()
+
+
+def requirement(status: RuleStatus | None, condition: Truth) -> Requirement:
+    """Muss/Soll: condition true -> required, false -> must not be present.
+    Kann: condition false -> must not be present. Unknown -> not enforced."""
+    if condition is False:
+        return Requirement.FORBIDDEN
+    if condition is True and status in (RuleStatus.MUSS, RuleStatus.SOLL):
+        return Requirement.REQUIRED
+    return Requirement.OPTIONAL
+
+
+class AhbValidator:
+    def __init__(self, evaluator: ConditionEvaluator) -> None:
+        self._evaluator = evaluator
+
+    def validate(self, context: EvaluationContext) -> list[Issue]:
+        use_case = context.use_case
+        issues: list[Issue] = []
+        for rule in use_case.rules:
+            for scope_context, scope_node in self._scope_instances(rule.scope, context):
+                issues.extend(self._check_rule(rule, scope_context, scope_node))
+        issues.extend(self._segments_outside_use_case(context))
+        issues.extend(self._unresolved_conditions())
+        return issues
+
+    # -- scopes -----------------------------------------------------------------------
+    def _scope_instances(
+        self, scope: str, context: EvaluationContext
+    ) -> Iterator[tuple[EvaluationContext, GroupNode]]:
+        if scope == INTERCHANGE_SCOPE:
+            envelope = GroupNode(INTERCHANGE_SCOPE, [context.interchange.header])
+            yield context, envelope
+        elif scope == MESSAGE_SCOPE:
+            yield context, context.message
+        else:
+            yield from self._find_groups(scope, context.message, context)
+
+    def _find_groups(
+        self, name: str, node: GroupNode, context: EvaluationContext
+    ) -> Iterator[tuple[EvaluationContext, GroupNode]]:
+        for child in node.children:
+            if isinstance(child, GroupNode):
+                child_context = context.within(child.name, child)
+                if child.name == name:
+                    yield child_context, child
+                else:
+                    yield from self._find_groups(name, child, child_context)
+
+    # -- segment rules ----------------------------------------------------------------
+    def _check_rule(
+        self, rule: SegmentRule, context: EvaluationContext, scope: GroupNode
+    ) -> list[Issue]:
+        matches = scope.find(rule.path, rule.qualifier)
+        anchor = matches[0] if matches else _first_segment(scope)
+        needed = requirement(rule.status, self._evaluator.evaluate(rule.condition, context))
+        issues: list[Issue] = []
+
+        if needed is Requirement.REQUIRED and not matches:
+            issues.append(
+                self._issue(
+                    "SEGMENT_MISSING",
+                    f"{rule.label} ({rule.name}) is required"
+                    + self._because(rule.condition, context),
+                    rule,
+                    anchor,
+                )
+            )
+        if needed is Requirement.FORBIDDEN and matches:
+            issues.append(
+                self._issue(
+                    "SEGMENT_NOT_ALLOWED",
+                    f"{rule.label} ({rule.name}) must not be present: "
+                    + self._evaluator.explain(rule.condition or "", context),
+                    rule,
+                    anchor,
+                )
+            )
+            return issues  # its content is irrelevant; avoid follow-up errors
+        if rule.max_repeat is not None and len(matches) > rule.max_repeat:
+            issues.append(
+                self._issue(
+                    "SEGMENT_REPEATED",
+                    f"{rule.label} may occur at most {rule.max_repeat} time(s), "
+                    f"found {len(matches)}",
+                    rule,
+                    matches[rule.max_repeat],
+                )
+            )
+
+        for segment in matches:
+            for element in rule.elements:
+                issues.extend(self._check_element(rule, element, context, segment))
+        return issues
+
+    def _because(self, condition: str | None, context: EvaluationContext) -> str:
+        return f" because {condition} applies" if condition else ""
+
+    # -- element rules ----------------------------------------------------------------
+    def _check_element(
+        self,
+        rule: SegmentRule,
+        element: ElementRule,
+        context: EvaluationContext,
+        segment: Segment,
+    ) -> list[Issue]:
+        value = segment.value(element.element, element.component)
+        element_context = context.at(segment, value)
+        name = f"{rule.label} {element.name}"
+
+        if element.forbidden:
+            return (
+                [self._issue("ELEMENT_NOT_ALLOWED", f"{name} must not be used", rule, segment)]
+                if value is not None
+                else []
+            )
+
+        needed = requirement(
+            element.status, self._evaluator.evaluate(element.condition, element_context)
+        )
+        if value is None:
+            if needed is Requirement.REQUIRED:
+                return [self._issue("ELEMENT_MISSING", f"{name} is required", rule, segment)]
+            return []
+        if needed is Requirement.FORBIDDEN:
+            return [self._issue("ELEMENT_NOT_ALLOWED", f"{name} must not be used", rule, segment)]
+
+        issues: list[Issue] = []
+        if element.codes:
+            issues.extend(self._check_code(rule, element, element_context, segment, value))
+        if element.check and self._evaluator.evaluate(element.check, element_context) is False:
+            reason = self._evaluator.explain(element.check, element_context)
+            issues.append(
+                self._issue("CONDITION_VIOLATED", f"{name} '{value}': {reason}", rule, segment)
+            )
+        return issues
+
+    def _check_code(
+        self,
+        rule: SegmentRule,
+        element: ElementRule,
+        context: EvaluationContext,
+        segment: Segment,
+        value: str,
+    ) -> list[Issue]:
+        name = f"{rule.label} {element.name}"
+        code = next((c for c in element.codes if c.code == value), None)
+        if code is None:
+            allowed = ", ".join(c.code for c in element.codes)
+            return [
+                self._issue(
+                    "CODE_NOT_ALLOWED",
+                    f"{name}: code '{value}' is not allowed (allowed: {allowed})",
+                    rule,
+                    segment,
+                )
+            ]
+        if self._evaluator.evaluate(code.condition, context) is False:
+            reason = self._evaluator.explain(code.condition or "", context)
+            return [
+                self._issue(
+                    "CODE_CONDITION_VIOLATED",
+                    f"{name}: code '{value}' is not allowed here: {reason}",
+                    rule,
+                    segment,
+                )
+            ]
+        return []
+
+    # -- whole-message checks -----------------------------------------------------------
+    def _segments_outside_use_case(self, context: EvaluationContext) -> list[Issue]:
+        use_case = context.use_case
+        return [
+            Issue(
+                stage=Stage.AHB,
+                code="SEGMENT_NOT_IN_USE_CASE",
+                message=f"{segment.label} is not used in Prüfidentifikator "
+                f"{use_case.pruefidentifikator}",
+                position=segment.position,
+                segment=segment.label,
+                rule=f"AHB {use_case.pruefidentifikator}",
+            )
+            for segment in context.message.all_segments()
+            if segment.tag not in _ENVELOPE_TAGS
+            and not use_case.covers(segment.tag, segment.qualifier)
+        ]
+
+    def _unresolved_conditions(self) -> list[Issue]:
+        if not self._evaluator.unresolved:
+            return []
+        keys = ", ".join(f"[{key}]" for key in sorted(self._evaluator.unresolved))
+        return [
+            Issue(
+                stage=Stage.AHB,
+                code="CONDITION_NOT_IMPLEMENTED",
+                message=f"Conditions without implementation were treated as unknown: {keys}",
+                severity=Severity.INFO,
+            )
+        ]
+
+    @staticmethod
+    def _issue(code: str, message: str, rule: SegmentRule, segment: Segment | None) -> Issue:
+        return Issue(
+            stage=Stage.AHB,
+            code=code,
+            message=message,
+            position=segment.position if segment else None,
+            segment=segment.label if segment else rule.label,
+            rule=f"AHB {rule.label}",
+        )
+
+
+def _first_segment(node: GroupNode) -> Segment | None:
+    return next(node.all_segments(), None)
