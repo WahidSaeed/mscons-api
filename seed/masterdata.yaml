@@ -1,0 +1,11 @@
+# Demo master data (in production: from UTILMD master data exchange).
+# Matches the partners and metering location of the challenge test file.
+market_partners:
+  - {mp_id: "9900000000001", role: MSB, name: "Demo metering point operator"}
+  - {mp_id: "9900000000002", role: LF, name: "Demo supplier"}
+  - {mp_id: "9900000000003", role: NB, name: "Demo grid operator"}
+
+metering_locations:
+  - melo_id: DE0000000000000000000000000000001
+    meter_number: TESTMETER0001
+    obis_codes: ["1-0:1.8.0"]
