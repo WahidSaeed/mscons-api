@@ -11,24 +11,39 @@ from app.storage import DuplicateInterchangeError, MessageRepository, StoredDocu
 
 @dataclass(frozen=True)
 class Accepted:
+    """``ingest`` outcome: the interchange was valid and is stored."""
+
     stored: StoredDocument
+    """The stored document, with its new ID."""
 
 
 @dataclass(frozen=True)
 class Rejected:
+    """``ingest`` outcome: the interchange has errors; nothing was stored."""
+
     report: ProcessingReport
+    """The full report with every issue."""
 
 
 @dataclass(frozen=True)
 class Duplicate:
+    """``ingest`` outcome: this sender already sent this UNB control reference."""
+
     existing_id: str
+    """ID of the interchange stored the first time."""
 
 
 IngestOutcome = Accepted | Rejected | Duplicate
 
 
 class MessageService:
+    """The API's use cases: receive an interchange (``ingest``) or check it (``validate``).
+
+    Returns typed outcomes, not HTTP codes; the routes map them to 201, 409 and 422.
+    """
+
     def __init__(self, processor: MsconsProcessor, messages: MessageRepository) -> None:
+        """``processor`` validates, ``messages`` stores accepted interchanges."""
         self._processor = processor
         self._messages = messages
 

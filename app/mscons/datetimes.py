@@ -8,14 +8,20 @@ from enum import StrEnum
 from zoneinfo import ZoneInfo
 
 GERMAN_TIME = ZoneInfo("Europe/Berlin")
+"""German legal time: CET (UTC+1) in winter, CEST (UTC+2) in summer."""
 _FORMAT_303 = re.compile(r"^(\d{12})([+-]\d{2})$")
 NORMAL_MAX_GAP = timedelta(hours=24)
 
 
 class DateFormat(StrEnum):
-    DATE = "102"  # CCYYMMDD
-    DATE_TIME = "203"  # CCYYMMDDHHMM
-    DATE_TIME_ZONE = "303"  # CCYYMMDDHHMMZZZ (ZZZ = offset in hours, BDEW: +00)
+    """DTM DE2379 date/time format codes used by BDEW."""
+
+    DATE = "102"
+    """CCYYMMDD, e.g. ``20261101``."""
+    DATE_TIME = "203"
+    """CCYYMMDDHHMM."""
+    DATE_TIME_ZONE = "303"
+    """CCYYMMDDHHMMZZZ; ZZZ = offset in hours (BDEW: ``+00``)."""
 
 
 def parse_dtm(value: str | None, date_format: str | None) -> date | datetime | None:
@@ -63,6 +69,7 @@ def max_gap(earlier: datetime, later: datetime) -> timedelta:
 
 
 def as_utc(moment: date | datetime) -> datetime:
+    """``moment`` in UTC; a plain date becomes midnight UTC of that day."""
     if isinstance(moment, datetime):
         return moment.astimezone(UTC)
     return datetime(moment.year, moment.month, moment.day, tzinfo=UTC)

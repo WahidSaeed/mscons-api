@@ -19,6 +19,7 @@ class EdifactSyntaxError(ValueError):
     """The text cannot be split into EDIFACT segments."""
 
     def __init__(self, message: str, position: int | None = None) -> None:
+        """Keep the 1-based segment position where tokenizing failed, if known."""
         super().__init__(message)
         self.position = position
 
@@ -28,14 +29,25 @@ class Delimiters:
     """Service characters, either the UNOC defaults or the ones declared in UNA."""
 
     component: str = ":"
+    """Separates components inside a data element (default ``:``)."""
     element: str = "+"
+    """Separates data elements; also follows the segment tag (default ``+``)."""
     decimal: str = "."
+    """Decimal mark in numbers (default ``.``; UNA may declare ``,``)."""
     release: str = "?"
+    """Release (escape) character: the next character is data (default ``?``)."""
     reserved: str = " "
+    """Reserved for future use, a space in UNOC (UNA position 5)."""
     segment: str = "'"
+    """Ends a segment (default ``'``)."""
 
     @classmethod
     def from_una(cls, service_string: str) -> Delimiters:
+        """Read the six service characters that follow ``UNA``.
+
+        Order: component, element, decimal mark, release, reserved, segment terminator, e.g. ``:+.?
+        '``. Raises ``EdifactSyntaxError`` if there are not exactly six or the separators repeat.
+        """
         if len(service_string) != UNA_SERVICE_STRING_LENGTH:
             raise EdifactSyntaxError("UNA must declare exactly 6 service characters", 0)
         component, element, decimal, release, reserved, segment = tuple(service_string)
@@ -57,8 +69,11 @@ class Segment:
     """
 
     tag: str
+    """Three upper-case letters naming the segment, e.g. ``LOC``."""
     elements: tuple[tuple[str, ...], ...]
+    """Data elements after the tag, each a tuple of components (release characters removed)."""
     position: int
+    """1-based number in the interchange (UNA not counted); used in error messages."""
 
     def value(self, element: int, component: int = 0) -> str | None:
         """Return the component value, or ``None`` if it is absent or empty."""
@@ -76,9 +91,11 @@ class Segment:
 
     @property
     def label(self) -> str:
+        """Tag plus qualifier for messages and reports, e.g. ``DTM+137`` (just the tag if none)."""
         return f"{self.tag}+{self.qualifier}" if self.qualifier else self.tag
 
     def render(self, delimiters: Delimiters | None = None) -> str:
+        """Turn the segment back into EDIFACT text, e.g. ``PIA+5+1-0?:1.8.0:SRW'``."""
         d = delimiters or Delimiters()
         elements = [d.component.join(d.escape(c) for c in element) for element in self.elements]
         return d.element.join([self.tag, *elements]) + d.segment
@@ -103,10 +120,18 @@ class _Tokenizer:
     """Single-pass state machine: characters → components → elements → segments."""
 
     def __init__(self, content: str, delimiters: Delimiters) -> None:
+        """Remember the text after UNA and the delimiters to split it with."""
         self._content = content
         self._d = delimiters
 
     def segments(self) -> Iterator[Segment]:
+        """Yield one ``Segment`` per segment terminator, in order.
+
+        Reads the text once, character by character: the release character takes the next character
+        literally, ``'`` ends a segment, ``+`` starts a data element, ``:`` a component. Whitespace
+        between segments is skipped. Raises ``EdifactSyntaxError`` for a dangling release character,
+        a missing final terminator or no segments at all.
+        """
         d = self._d
         elements: list[list[str]] = [[]]
         component: list[str] = []
@@ -151,6 +176,7 @@ class _Tokenizer:
 
     @staticmethod
     def _build_segment(elements: list[list[str]], position: int) -> Segment:
+        """Build a ``Segment``; the first element must be a bare three-letter tag."""
         tag_element = elements[0]
         tag = tag_element[0] if tag_element else ""
         if not _SEGMENT_TAG.match(tag) or len(tag_element) > 1:

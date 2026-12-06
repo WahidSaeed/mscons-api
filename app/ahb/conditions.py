@@ -26,6 +26,7 @@ from app.masterdata.model import MarketRole
 from app.mscons.datetimes import DateFormat, as_utc, is_german_midnight, max_gap, parse_dtm
 
 ConditionFunction = Callable[[EvaluationContext], Truth]
+"""Decides one condition for a context: True, False or None (unknown)."""
 
 _PACKAGE = re.compile(r"^(\d+)P(?:(\d+)\.\.(\d+))?$")
 _HINTS = range(500, 900)
@@ -33,10 +34,18 @@ _REPETITION_LIMITS_FROM = 2000
 
 
 class ConditionRegistry:
+    """Maps AHB condition numbers (``"566"``) to the Python functions that decide them."""
+
     def __init__(self) -> None:
+        """Start with no conditions; functions are added with ``register``."""
         self._functions: dict[str, ConditionFunction] = {}
 
     def register(self, *keys: str) -> Callable[[ConditionFunction], ConditionFunction]:
+        """Decorator: register a function under one or more condition numbers.
+
+        ``@register("566")`` above a function makes ``[566]`` call it.
+        """
+
         def decorator(function: ConditionFunction) -> ConditionFunction:
             for key in keys:
                 self._functions[key] = function
@@ -45,9 +54,11 @@ class ConditionRegistry:
         return decorator
 
     def get(self, key: str) -> ConditionFunction | None:
+        """The function for a condition number, or ``None`` if none is registered."""
         return self._functions.get(key)
 
     def __contains__(self, key: str) -> bool:
+        """Makes ``"566" in registry`` work."""
         return key in self._functions
 
 
@@ -60,12 +71,17 @@ class ConditionEvaluator:
         packages: Mapping[int, str],
         texts: Mapping[str, str],
     ) -> None:
+        """Bind the registry to one rule set's packages and condition texts.
+
+        ``unresolved`` collects condition numbers that had no function during this message.
+        """
         self._registry = registry
         self._packages = packages
         self._texts = texts
         self.unresolved: set[str] = set()
 
     def evaluate(self, expression: str | None, context: EvaluationContext) -> Truth:
+        """Truth of an expression for ``context``; an empty expression is True."""
         if not expression:
             return True
         return parse(expression).evaluate(lambda key: self._resolve(key, context))
@@ -80,6 +96,11 @@ class ConditionEvaluator:
         return "; ".join(failed) if failed else expression
 
     def _resolve(self, key: str, context: EvaluationContext) -> Truth:
+        """Truth of one condition key.
+
+        In order: a registered function; a package ``[nP]`` (its prerequisite); a hint (500-899) or
+        repetition limit (2000+) → True; anything else → None (unknown) and added to ``unresolved``.
+        """
         function = self._registry.get(key)
         if function is not None:
             return function(context)
@@ -93,6 +114,7 @@ class ConditionEvaluator:
 
 
 BUILTIN_CONDITIONS = ConditionRegistry()
+"""Every condition implemented in this module, registered by AHB number."""
 register = BUILTIN_CONDITIONS.register
 
 
@@ -109,6 +131,10 @@ def _needs_process_history(_: EvaluationContext) -> Truth:
 # Market roles of sender / recipient (master data)
 # ---------------------------------------------------------------------------------------
 def _role_is(qualifier: str, role: MarketRole) -> ConditionFunction:
+    """Make a condition: the partner in ``NAD+<qualifier>`` has market role ``role`` (from master
+    data).
+    """
+
     def condition(context: EvaluationContext) -> Truth:
         actual = context.role_of(qualifier)
         return None if actual is None else actual is role
@@ -125,6 +151,8 @@ register("77")(_role_is("MR", MarketRole.RB_HKNR))  # recipient is the HKN regis
 # Quantity type (also package prerequisites [4P]...[8P])
 # ---------------------------------------------------------------------------------------
 def _quantity_is(qualifier: str) -> ConditionFunction:
+    """Make a condition: the current SG10's QTY 6063 equals ``qualifier``."""
+
     def condition(context: EvaluationContext) -> Truth:
         actual = context.quantity_qualifier
         return None if actual is None else actual == qualifier
@@ -144,17 +172,20 @@ register("96")(_quantity_is("Z18"))  # provisional value
 # ---------------------------------------------------------------------------------------
 @register("113")
 def _configuration_id_present(context: EvaluationContext) -> Truth:
+    """[113] SG7 RFF+AGK (configuration ID) is present in the current SG6."""
     return None if context.group("SG6") is None else context.configuration_reference() is not None
 
 
 @register("131")
 def _configuration_id_absent(context: EvaluationContext) -> Truth:
+    """[131] RFF+AGK (configuration ID) is not present in the current SG6."""
     present = _configuration_id_present(context)
     return None if present is None else not present
 
 
 @register("132")
 def _location_id_absent(context: EvaluationContext) -> Truth:
+    """[132] LOC+172 has no location ID (DE3225)."""
     location = context.location_segment()
     return None if location is None else location.value(1, 0) is None
 
@@ -163,6 +194,7 @@ def _location_id_absent(context: EvaluationContext) -> Truth:
 # Reason of the reading: inferred from DTM+60 (execution / change time)
 # ---------------------------------------------------------------------------------------
 def _has_change_time(context: EvaluationContext) -> bool | None:
+    """True if the current SG10 has DTM+60 (execution / change time); None outside SG10."""
     quantity = context.group("SG10")
     return None if quantity is None else quantity.first("DTM", "60") is not None
 
@@ -175,6 +207,7 @@ def _reading_due_to_device_change(context: EvaluationContext) -> Truth:
 
 @register("128")
 def _reading_not_due_to_device_change(context: EvaluationContext) -> Truth:
+    """[128] Not a device-change reading: False if DTM+60 is present, else unknown."""
     return False if _has_change_time(context) else None
 
 
@@ -182,6 +215,8 @@ def _reading_not_due_to_device_change(context: EvaluationContext) -> Truth:
 # DTM rules
 # ---------------------------------------------------------------------------------------
 def _same_segment_format_is(date_format: DateFormat) -> ConditionFunction:
+    """Make a condition: the DTM being checked uses format ``date_format`` (2379)."""
+
     def condition(context: EvaluationContext) -> Truth:
         if context.segment is None:
             return None
@@ -195,6 +230,7 @@ register("134")(_same_segment_format_is(DateFormat.DATE))
 
 
 def _current_moment(context: EvaluationContext) -> datetime | None:
+    """The DTM value being checked, parsed and in UTC; None if it cannot be parsed."""
     if context.segment is None:
         return None
     parsed = parse_dtm(context.value, context.segment.value(0, 2))
@@ -203,12 +239,14 @@ def _current_moment(context: EvaluationContext) -> datetime | None:
 
 @register("494")
 def _not_after_creation(context: EvaluationContext) -> Truth:
+    """[494] The date is the document's creation time or earlier: not after ``now``."""
     moment = _current_moment(context)
     return None if moment is None else moment <= context.now
 
 
 @register("495")
 def _not_after_message_date(context: EvaluationContext) -> Truth:
+    """[495] The time is not after DTM+137 (message date)."""
     moment, message_date = _current_moment(context), context.message_date
     if moment is None or message_date is None:
         return None
@@ -217,6 +255,7 @@ def _not_after_message_date(context: EvaluationContext) -> Truth:
 
 @register("135")
 def _date_part_not_after_message_date(context: EvaluationContext) -> Truth:
+    """[135] The CCYYMMDD part is not after the CCYYMMDD part of DTM+137."""
     message_date = context.message.first("DTM", "137")
     reference = message_date.value(0, 1) if message_date else None
     if not context.value or not reference:
@@ -270,12 +309,17 @@ def _usage_date_close_to_reading_date(context: EvaluationContext) -> Truth:
 # ---------------------------------------------------------------------------------------
 @register("501")
 def _obis_in_code_list(context: EvaluationContext) -> Truth:
+    """[501] The OBIS code is in this Prüfidentifikator's list (``obis_codes`` in the YAML)."""
     codes = context.use_case.obis_codes
     return None if not codes or not context.value else context.value in codes
 
 
 @register("566")
 def _obis_in_master_data(context: EvaluationContext) -> Truth:
+    """[566] The OBIS code is configured for this metering location in master data.
+
+    Unknown (not enforced) if the MeLo or its OBIS list is not in master data.
+    """
     location = context.metering_location()
     if location is None or not location.obis_codes or not context.value:
         return None
@@ -284,6 +328,7 @@ def _obis_in_master_data(context: EvaluationContext) -> Truth:
 
 @register("567")
 def _configuration_id_known(context: EvaluationContext) -> Truth:
+    """[567] The configuration ID is known from master data; unknown otherwise."""
     if not context.value:
         return None
     known = context.master_data.metering_location_by_configuration(context.value)
@@ -304,6 +349,9 @@ def _electricity_market_partner_id(context: EvaluationContext) -> Truth:
 
 
 def _decimal(context: EvaluationContext) -> Decimal | None:
+    """The value being checked as a ``Decimal``, honouring the UNA decimal mark; None if not a
+    number.
+    """
     if not context.value:
         return None
     try:
@@ -314,12 +362,14 @@ def _decimal(context: EvaluationContext) -> Decimal | None:
 
 @register("902")
 def _not_negative(context: EvaluationContext) -> Truth:
+    """[902] Format: the value is ≥ 0."""
     number = _decimal(context)
     return False if number is None else number >= 0
 
 
 @register("906")
 def _max_three_decimals(context: EvaluationContext) -> Truth:
+    """[906] Format: at most three decimal places."""
     number = _decimal(context)
     if number is None:
         return False
@@ -329,16 +379,19 @@ def _max_three_decimals(context: EvaluationContext) -> Truth:
 
 @register("908")
 def _positive_integer(context: EvaluationContext) -> Truth:
+    """[908] Format: a whole number 1 ... n."""
     return bool(context.value and context.value.isdigit() and int(context.value) >= 1)
 
 
 @register("918")
 def _uppercase_only(context: EvaluationContext) -> Truth:
+    """[918] Format: letters in upper case only."""
     return bool(context.value) and context.value == (context.value or "").upper()
 
 
 @register("931")
 def _utc_offset(context: EvaluationContext) -> Truth:
+    """[931] Format: the time-zone part ZZZ is ``+00`` (UTC)."""
     return bool(context.value and context.value.endswith("+00"))
 
 

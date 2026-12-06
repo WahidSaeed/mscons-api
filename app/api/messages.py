@@ -34,8 +34,12 @@ _LEVEL_MEANING = {
 
 
 class MessageResource(ProcessingReport):
+    """A stored interchange as returned by ``POST /mscons-messages`` (201): report plus ID."""
+
     id: str
+    """ID assigned when it was stored."""
     received_at: str
+    """When it was accepted, ISO 8601 in UTC."""
 
 
 messages = APIRouter(prefix="/mscons-messages", tags=["MSCONS messages"])
@@ -53,6 +57,9 @@ reports = APIRouter(prefix="/validation-reports", tags=["Validation reports"])
 def create_message(
     text: str = Depends(edifact_body), app: Container = Depends(container)
 ) -> MessageResource:
+    """Receive an interchange: 201 and the stored report if valid, 409 if a duplicate, 422 if
+    invalid.
+    """
     match app.messages.ingest(text):
         case Accepted(stored):
             return MessageResource(id=stored.id, received_at=stored.created_at, **stored.document)
@@ -87,4 +94,5 @@ def create_message(
 def create_report(
     text: str = Depends(edifact_body), app: Container = Depends(container)
 ) -> ProcessingReport:
+    """Dry run: validate without storing and always return the full report (200)."""
     return app.messages.validate(text)

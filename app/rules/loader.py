@@ -24,9 +24,12 @@ USE_CASE_DIR = "use-cases"
 ROOT_GROUP = "MESSAGE"
 
 Document = Mapping[str, Any]
+"""A YAML mapping as loaded by ``yaml.safe_load``."""
 
 
 class RuleSetFormatError(ValueError):
+    """A rule-set folder is invalid: unreadable YAML, a missing key or a bad expression."""
+
     pass
 
 
@@ -42,6 +45,7 @@ def load_directory(directory: Path) -> dict[str, Any]:
 
 
 def parse_document(document: Document) -> RuleSet:
+    """Build a ``RuleSet`` from the merged document; any problem becomes ``RuleSetFormatError``."""
     try:
         return _RuleSetParser().parse(document)
     except (KeyError, TypeError, ValueError) as error:
@@ -51,6 +55,7 @@ def parse_document(document: Document) -> RuleSet:
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
+    """Read one YAML file that must contain a mapping; errors name the file."""
     try:
         with path.open(encoding="utf-8") as file:
             content = yaml.safe_load(file)
@@ -64,7 +69,10 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 
 
 class _RuleSetParser:
+    """Turns the plain YAML dictionaries into the typed rule-set objects."""
+
     def parse(self, document: Document) -> RuleSet:
+        """Build the ``RuleSet``: metadata, MIG tree and formats, use cases, packages, texts."""
         meta = document["rule_set"]
         mig = document["mig"]
         return RuleSet(
@@ -90,11 +98,13 @@ class _RuleSetParser:
 
     # -- MIG ------------------------------------------------------------------------------
     def _nodes(self, entries: list[Document]) -> tuple[SegmentSpec | GroupSpec, ...]:
+        """Build the children of a group from the nested ``structure`` list in ``mig.yaml``."""
         if not entries:
             raise RuleSetFormatError("A segment group needs at least one child")
         return tuple(self._node(entry) for entry in entries)
 
     def _node(self, entry: Document) -> SegmentSpec | GroupSpec:
+        """One entry: a ``group:`` becomes a ``GroupSpec`` (recursively), else a ``SegmentSpec``."""
         status, max_repeat = MigStatus(entry["status"]), int(entry["max"])
         if "group" in entry:
             return GroupSpec(
@@ -108,6 +118,7 @@ class _RuleSetParser:
 
     @staticmethod
     def _formats(formats: Document) -> dict[str, tuple[ComponentFormat, ...]]:
+        """Data element formats per segment tag, e.g. ``QTY → (6063 an..3, 6060 n..35, ...)``."""
         return {
             str(tag): tuple(
                 ComponentFormat(
@@ -123,6 +134,7 @@ class _RuleSetParser:
 
     # -- AHB ------------------------------------------------------------------------------
     def _use_case(self, document: Document) -> UseCase:
+        """One ``use-cases/<pruefi>.yaml`` file → ``UseCase``."""
         return UseCase(
             pruefidentifikator=str(document["pruefidentifikator"]),
             name=str(document["name"]),
@@ -131,6 +143,7 @@ class _RuleSetParser:
         )
 
     def _segment_rule(self, rule: Document) -> SegmentRule:
+        """One entry of ``rules:`` → ``SegmentRule``; expressions are syntax-checked here."""
         return SegmentRule(
             scope=str(rule["scope"]),
             path=str(rule["segment"]),
@@ -144,6 +157,7 @@ class _RuleSetParser:
 
     @staticmethod
     def _element_rule(element: Document) -> ElementRule:
+        """One entry of ``elements:`` → ``ElementRule`` with its allowed codes."""
         codes = element.get("codes") or {}
         return ElementRule(
             *_address(element["at"]),
@@ -172,18 +186,25 @@ def _address(text: Any) -> tuple[int, int]:
 
 
 def _date(value: Any) -> date:
+    """A YAML date, or an ISO string such as ``2026-04-01``, as ``date``."""
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
 def _optional_str(value: Any) -> str | None:
+    """``str(value)``, keeping ``None`` as ``None``."""
     return None if value is None else str(value)
 
 
 def _optional_expression(value: Any) -> str | None:
+    """A syntax-checked expression, or ``None`` if empty."""
     return None if value in (None, "") else _expression(value)
 
 
 def _expression(value: Any) -> str:
+    """Check that ``value`` parses as a condition expression and return it as text.
+
+    This makes a typo in a YAML condition fail at load time, not during a request.
+    """
     text = str(value)
     try:
         parse(text)

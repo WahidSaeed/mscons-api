@@ -25,9 +25,14 @@ _ScopeInstance = tuple[EvaluationContext, GroupNode]
 
 
 class Requirement(Enum):
+    """What a status plus condition means for one segment or element."""
+
     REQUIRED = auto()
+    """Must be present."""
     OPTIONAL = auto()
+    """May be present (also when the condition is unknown)."""
     FORBIDDEN = auto()
+    """Must not be present: the condition is false."""
 
 
 def requirement(status: RuleStatus | None, condition: Truth) -> Requirement:
@@ -41,10 +46,18 @@ def requirement(status: RuleStatus | None, condition: Truth) -> Requirement:
 
 
 class AhbValidator:
+    """Applies one use case's AHB table to a parsed message (stage AHB, APERAK level)."""
+
     def __init__(self, evaluator: ConditionEvaluator) -> None:
+        """``evaluator`` resolves condition numbers like [566] for this rule set."""
         self._evaluator = evaluator
 
     def validate(self, context: EvaluationContext) -> list[Issue]:
+        """All AHB issues of one message.
+
+        Checks every rule in every instance of its scope, then reports segments the use case does
+        not use and conditions without an implementation.
+        """
         use_case = context.use_case
         issues: list[Issue] = []
         scopes = self._index_scopes(context)
@@ -72,6 +85,7 @@ class AhbValidator:
     def _collect_groups(
         self, node: GroupNode, context: EvaluationContext, index: dict[str, list[_ScopeInstance]]
     ) -> None:
+        """Add every group below ``node`` to ``index`` under its name, with its lineage context."""
         for child in node.children:
             if isinstance(child, GroupNode):
                 child_context = context.within(child.name, child)
@@ -82,6 +96,11 @@ class AhbValidator:
     def _check_rule(
         self, rule: SegmentRule, context: EvaluationContext, scope: GroupNode
     ) -> list[Issue]:
+        """Check one segment rule inside one scope instance.
+
+        Reports a missing required segment, a forbidden one that is present, too many repetitions,
+        then checks each element of each matching segment.
+        """
         matches = scope.find(rule.path, rule.qualifier)
         anchor = matches[0] if matches else _first_segment(scope)
         needed = requirement(rule.status, self._evaluator.evaluate(rule.condition, context))
@@ -125,6 +144,7 @@ class AhbValidator:
         return issues
 
     def _because(self, condition: str | None, context: EvaluationContext) -> str:
+        """``" because [n] applies"`` for error messages, or an empty string."""
         return f" because {condition} applies" if condition else ""
 
     # -- element rules ----------------------------------------------------------------
@@ -135,6 +155,7 @@ class AhbValidator:
         context: EvaluationContext,
         segment: Segment,
     ) -> list[Issue]:
+        """Check one element of a segment: presence, allowed codes and the ``check`` expression."""
         value = segment.value(element.element, element.component)
         element_context = context.at(segment, value)
         name = f"{rule.label} {element.name}"
@@ -174,6 +195,7 @@ class AhbValidator:
         segment: Segment,
         value: str,
     ) -> list[Issue]:
+        """The value must be a listed code, and that code's condition must not be false."""
         name = f"{rule.label} {element.name}"
         code = next((c for c in element.codes if c.code == value), None)
         if code is None:
@@ -200,6 +222,7 @@ class AhbValidator:
 
     # -- whole-message checks -----------------------------------------------------------
     def _segments_outside_use_case(self, context: EvaluationContext) -> list[Issue]:
+        """Issues for segments that no rule of the use case mentions."""
         use_case = context.use_case
         return [
             Issue(
@@ -217,6 +240,7 @@ class AhbValidator:
         ]
 
     def _unresolved_conditions(self) -> list[Issue]:
+        """One INFO issue listing condition numbers that had no implementation."""
         if not self._evaluator.unresolved:
             return []
         keys = ", ".join(f"[{key}]" for key in sorted(self._evaluator.unresolved))
@@ -231,6 +255,7 @@ class AhbValidator:
 
     @staticmethod
     def _issue(code: str, message: str, rule: SegmentRule, segment: Segment | None) -> Issue:
+        """Build an AHB-stage ``Issue`` for ``rule``, pointing at ``segment`` if there is one."""
         return Issue(
             stage=Stage.AHB,
             code=code,
@@ -242,4 +267,5 @@ class AhbValidator:
 
 
 def _first_segment(node: GroupNode) -> Segment | None:
+    """First segment in a group, used to point an error at a scope with no match."""
     return next(node.all_segments(), None)

@@ -19,17 +19,21 @@ class RawMessage:
     """Segments UNH ... UNT (inclusive) of one message."""
 
     segments: tuple[Segment, ...]
+    """All segments of the message, UNH first and UNT last (if present)."""
 
     @property
     def header(self) -> Segment:
+        """The UNH segment (message header)."""
         return self.segments[0]
 
     @property
     def reference(self) -> str | None:
+        """UNH DE0062 message reference number, e.g. ``MSG01``; UNT must repeat it."""
         return self.header.value(0)
 
     @property
     def message_type(self) -> str | None:
+        """UNH S009 DE0065 message type, e.g. ``MSCONS``."""
         return self.header.value(1, 0)
 
     @property
@@ -40,45 +44,66 @@ class RawMessage:
 
 @dataclass(frozen=True)
 class Interchange:
+    """One interchange (Übertragungsdatei): UNB ... UNZ, carrying one or more messages UNH ... UNT.
+
+    The properties read the UNB (interchange header) fields by position.
+    """
+
     delimiters: Delimiters
+    """Service characters from UNA, or the UNOC defaults."""
     header: Segment
+    """The UNB segment (interchange header)."""
     trailer: Segment | None
+    """The UNZ segment (interchange trailer), or ``None`` if it is missing."""
     messages: tuple[RawMessage, ...] = field(default=())
+    """The messages found between UNB and UNZ, in order."""
 
     @property
     def sender_id(self) -> str | None:
+        """UNB DE0004: the sender's MP-ID (Marktpartner-ID, market partner ID)."""
         return self.header.value(1, 0)
 
     @property
     def sender_code_list(self) -> str | None:
+        """UNB DE0007 for the sender: code list of the ID, ``500`` = BDEW, ``14`` = GS1."""
         return self.header.value(1, 1)
 
     @property
     def recipient_id(self) -> str | None:
+        """UNB DE0010: the recipient's MP-ID."""
         return self.header.value(2, 0)
 
     @property
     def recipient_code_list(self) -> str | None:
+        """UNB DE0007 for the recipient: ``500`` = BDEW, ``14`` = GS1."""
         return self.header.value(2, 1)
 
     @property
     def prepared_date(self) -> str | None:
+        """UNB DE0017: preparation date, ``YYMMDD``."""
         return self.header.value(3, 0)
 
     @property
     def prepared_time(self) -> str | None:
+        """UNB DE0019: preparation time, ``HHMM``."""
         return self.header.value(3, 1)
 
     @property
     def control_reference(self) -> str | None:
+        """UNB DE0020: the interchange control reference (Datenaustauschreferenz).
+
+        UNZ must repeat it; together with the sender it identifies a duplicate (409).
+        """
         return self.header.value(4, 0)
 
     @property
     def application_reference(self) -> str | None:
+        """UNB DE0026: application reference, e.g. ``VL`` (Verbrauchslast, metered values)."""
         return self.header.value(6, 0)
 
     @property
     def is_test(self) -> bool:
+        """UNB DE0035 = ``1``: the interchange is a test transmission."""
         return self.header.value(10, 0) == "1"
 
 
@@ -111,10 +136,18 @@ def split_interchange(
 
 
 class _MessageSplitter:
+    """Cuts the interchange body into messages and records envelope errors on the way."""
+
     def __init__(self, issues: list[Issue]) -> None:
+        """Errors are appended to the caller's ``issues`` list."""
         self._issues = issues
 
     def split(self, body: Sequence[Segment]) -> list[RawMessage]:
+        """Group the body into ``RawMessage``s: UNH opens a message, UNT closes it.
+
+        Also reports UNB/UNZ inside the body, segments outside any UNH ... UNT, and a missing UNT. A
+        message without UNT is still returned, so later stages can check it.
+        """
         messages: list[RawMessage] = []
         current: list[Segment] | None = None
 
@@ -201,6 +234,7 @@ def _check_trailer(interchange: Interchange, trailer: Segment) -> list[Issue]:
 def _error(
     code: str, message: str, segment: Segment | None, message_reference: str | None = None
 ) -> Issue:
+    """Build an ENVELOPE-stage ``Issue`` pointing at ``segment``."""
     return Issue(
         stage=Stage.ENVELOPE,
         code=code,

@@ -20,6 +20,11 @@ Fingerprint = tuple[tuple[str, int, int], ...]
 
 
 class HotReloaded[T]:
+    """Holds a value loaded from files and reloads it when the files change.
+
+    Call ``current()`` before every use. Thread-safe: requests run in worker threads.
+    """
+
     def __init__(
         self,
         name: str,
@@ -27,6 +32,12 @@ class HotReloaded[T]:
         load: Callable[[], T],
         errors: tuple[type[Exception], ...],
     ) -> None:
+        """Set up the reloader; nothing is loaded until the first ``current()``.
+
+        ``name`` appears in log and ``/health`` messages, ``files`` lists the files to watch,
+        ``load`` builds the value from them, and ``errors`` are the exceptions that mean an invalid
+        edit.
+        """
         self._name = name
         self._files = files
         self._load = load
@@ -37,6 +48,11 @@ class HotReloaded[T]:
         self.last_error: str | None = None
 
     def current(self) -> T:
+        """Return the value, reloading it first if any watched file changed.
+
+        Raises on the first load if the files are invalid (fail fast at startup). Later invalid
+        edits keep the previous value and set ``last_error``.
+        """
         with self._lock:
             fingerprint = self._scan()
             if fingerprint != self._fingerprint:
@@ -45,10 +61,12 @@ class HotReloaded[T]:
             return self._value
 
     def _scan(self) -> Fingerprint:
+        """Fingerprint of the watched files: (path, modified time in ns, size) for each, sorted."""
         stats = ((path, path.stat()) for path in sorted(self._files()))
         return tuple((str(path), stat.st_mtime_ns, stat.st_size) for path, stat in stats)
 
     def _reload(self, fingerprint: Fingerprint) -> None:
+        """Load the value again; on a broken edit keep the old value and record the error."""
         first_load = self._fingerprint is None
         try:
             value = self._load()

@@ -26,11 +26,16 @@ line-length = 100
 target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "SIM", "N", "RUF"]
+select = ["E", "F", "I", "B", "UP", "SIM", "N", "RUF", "D1"]
 ignore = [
+    "D105", "D107",  # magic methods and __init__: documented where they add something
     "RUF001", "RUF002", "RUF003",  # ∧ ∨ ⊻ are intentional (AHB operators)
     "RUF012",  # pydantic copies mutable defaults safely
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D1"]
+"scripts/**" = ["D1"]
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends"]

@@ -18,7 +18,10 @@ from app.rules.model import RuleSet
 
 
 class RuleSetStore:
+    """All rule sets under ``rules/``, held in memory and reloaded when a YAML file changes."""
+
     def __init__(self, directory: Path) -> None:
+        """Watch every ``*.yaml`` under ``directory``; nothing is loaded until first use."""
         self._rule_sets = HotReloaded(
             "Rule sets",
             files=lambda: directory.rglob("*.yaml") if directory.is_dir() else (),
@@ -28,9 +31,11 @@ class RuleSetStore:
 
     @property
     def last_error(self) -> str | None:
+        """Why the last edit could not be loaded (old rules still active), or ``None``."""
         return self._rule_sets.last_error
 
     def list(self) -> list[RuleSet]:
+        """Every loaded rule set, reloading first if a file changed."""
         return list(self._rule_sets.current().values())
 
     def find_for(self, message_type: str, mig_version: str, day: date) -> RuleSet | None:
@@ -46,6 +51,7 @@ class RuleSetStore:
 
 
 def _load_all(directory: Path) -> dict[str, RuleSet]:
+    """Load every folder that has a ``ruleset.yaml``, keyed by folder name."""
     if not directory.is_dir():
         return {}
     return {

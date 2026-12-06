@@ -23,28 +23,46 @@ from app.rules.store import RuleSetStore
 from app.validation_issues import Issue, Level, Severity, Stage, has_errors
 
 Clock = Callable[[], datetime]
+"""Returns the current time (UTC). Injected so tests can freeze it."""
 
 
 @dataclass(frozen=True)
 class ProcessedMessage:
+    """One message after processing: its segments, group tree, rule set and use case."""
+
     raw: RawMessage
+    """The message's segments, UNH ... UNT."""
     tree: GroupNode | None
+    """Group tree from the structure parser; ``None`` if no rule set was found."""
     rule_set: RuleSet | None
+    """The MIG/AHB release used, chosen by UNH version and DTM+137 date."""
     use_case: UseCase | None
+    """The AHB table used, chosen by RFF+Z13; ``None`` if unknown."""
 
 
 @dataclass(frozen=True)
 class ProcessingResult:
+    """Everything the pipeline found for one interchange."""
+
     interchange: Interchange | None
+    """The parsed envelope; ``None`` if syntax or UNB already failed."""
     messages: tuple[ProcessedMessage, ...]
+    """Each message's processing result, in order."""
     issues: tuple[Issue, ...]
+    """Every issue from every stage and message."""
 
     @property
     def valid(self) -> bool:
+        """True if the interchange was read and no issue is an ``ERROR``."""
         return self.interchange is not None and not has_errors(self.issues)
 
 
 class MsconsProcessor:
+    """The validation pipeline for one interchange. Stateless; one instance serves all requests.
+
+    Stages: syntax → envelope → per message: rule set → structure → formats → use case → AHB.
+    """
+
     def __init__(
         self,
         rule_sets: RuleSetStore,
@@ -52,12 +70,21 @@ class MsconsProcessor:
         conditions: ConditionRegistry = BUILTIN_CONDITIONS,
         clock: Clock = lambda: datetime.now(UTC),
     ) -> None:
+        """Wire the pipeline's dependencies.
+
+        ``clock`` gives the current UTC time; tests pass a fixed one. ``conditions`` defaults to
+        every implemented AHB condition.
+        """
         self._rule_sets = rule_sets
         self._master_data = master_data
         self._conditions = conditions
         self._clock = clock
 
     def process(self, text: str) -> ProcessingResult:
+        """Run every stage on an interchange's text and collect all issues.
+
+        Stops early only if the text cannot be tokenized or UNB is missing.
+        """
         try:
             delimiters, segments = tokenize(text)
         except EdifactSyntaxError as error:
@@ -85,6 +112,7 @@ class MsconsProcessor:
     def _process_message(
         self, raw: RawMessage, interchange: Interchange
     ) -> tuple[ProcessedMessage, list[Issue]]:
+        """Run rule set, structure, formats, use case and AHB stages for one message."""
         rule_set, issues = self._select_rule_set(raw)
         if rule_set is None:
             return ProcessedMessage(raw, None, None, None), issues
@@ -104,6 +132,7 @@ class MsconsProcessor:
     def _validate_ahb(
         self, interchange: Interchange, tree: GroupNode, rule_set: RuleSet, use_case: UseCase
     ) -> list[Issue]:
+        """Apply the use case's AHB table plus the general AHB rules (chapter 2)."""
         context = EvaluationContext(
             interchange=interchange,
             message=tree,
@@ -115,6 +144,7 @@ class MsconsProcessor:
         return AhbValidator(evaluator).validate(context) + check_partner_consistency(context)
 
     def _select_rule_set(self, raw: RawMessage) -> tuple[RuleSet | None, list[Issue]]:
+        """The rule set for the message's UNH version, valid on its message date."""
         message_type, version = raw.message_type, raw.association_version
         day = self._message_day(raw)
         rule_set = (
@@ -145,6 +175,7 @@ class MsconsProcessor:
 
     @staticmethod
     def _select_use_case(tree: GroupNode, rule_set: RuleSet) -> tuple[UseCase | None, list[Issue]]:
+        """The use case named by RFF+Z13 (Prüfidentifikator) in SG1."""
         reference = tree.find_first("SG1/RFF", "Z13")
         pruefi = reference.value(0, 1) if reference else None
         if pruefi is None:
@@ -172,6 +203,7 @@ class MsconsProcessor:
 
     @staticmethod
     def _envelope_formats(interchange: Interchange, rule_set: RuleSet) -> list[Issue]:
+        """Format-check UNB and UNZ with the MIG formats of ``rule_set``."""
         formats = FormatValidator(rule_set.mig.formats, interchange.delimiters.decimal)
         segments = [interchange.header] + ([interchange.trailer] if interchange.trailer else [])
         return [issue for segment in segments for issue in formats.validate(segment)]

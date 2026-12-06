@@ -15,7 +15,14 @@ from app.storage import MessageRepository
 
 
 class Container:
+    """Composition root: creates every service once at startup and injects its dependencies.
+
+    One per app (singletons by wiring); tests build their own with a temporary database and a fixed
+    clock.
+    """
+
     def __init__(self, settings: Settings, clock: Callable[[], datetime] | None = None) -> None:
+        """Build and wire the services. ``clock`` defaults to the current UTC time."""
         self.settings = settings
         clock = clock or (lambda: datetime.now(UTC))  # tests inject a fixed time
         self.database = Database(settings.database_path)
@@ -25,6 +32,7 @@ class Container:
         self.messages = MessageService(self.processor, MessageRepository(self.database))
 
     def start(self) -> None:
+        """Create the database table and load the YAML, so invalid files fail at startup."""
         self.database.initialize()
         # Load the YAML now: invalid files fail at startup, not on the first request.
         self.rule_sets.list()

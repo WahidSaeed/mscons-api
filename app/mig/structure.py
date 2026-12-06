@@ -18,28 +18,42 @@ ROOT_GROUP = "MESSAGE"
 
 
 class _Cursor:
+    """Read position in the message's segment list, shared by every ``_parse_group`` call."""
+
     def __init__(self, segments: Sequence[Segment]) -> None:
+        """Start at the first segment."""
         self._segments = segments
         self._index = 0
 
     def peek(self) -> Segment | None:
+        """The next segment without consuming it, or ``None`` at the end."""
         return self._segments[self._index] if self._index < len(self._segments) else None
 
     def advance(self) -> Segment:
+        """Consume and return the next segment."""
         segment = self._segments[self._index]
         self._index += 1
         return segment
 
     @property
     def last_position(self) -> int | None:
+        """Position of the segment consumed last, for errors at the end of a group."""
         return self._segments[self._index - 1].position if self._index else None
 
 
 class StructureParser:
+    """Matches a message's segments against the MIG group tree (recursive descent).
+
+    Returns the ``GroupNode`` tree plus STRUCTURE issues: unexpected segments, missing mandatory
+    segments or groups, too many repetitions, and LIN numbers out of sequence.
+    """
+
     def __init__(self, message_spec: GroupSpec) -> None:
+        """``message_spec`` is the root ``GroupSpec`` from ``mig.yaml``."""
         self._spec = message_spec
 
     def parse(self, segments: Sequence[Segment]) -> tuple[GroupNode, list[Issue]]:
+        """Build the group tree for one message (UNH ... UNT) and collect structure issues."""
         issues: list[Issue] = []
         tree = self._parse_group(self._spec, _Cursor(segments), issues, is_root=True)
         return tree, issues
@@ -47,6 +61,12 @@ class StructureParser:
     def _parse_group(
         self, spec: GroupSpec, cursor: _Cursor, issues: list[Issue], is_root: bool = False
     ) -> GroupNode:
+        """Parse one repetition of ``spec``, consuming segments while they fit.
+
+        Peeks at the next segment: if it matches a later child, takes it (or recurses into a child
+        group); otherwise it belongs to a parent group and the loop stops. At root level an
+        unmatched segment is an error and is skipped.
+        """
         node = GroupNode(spec.name)
         counts = [0] * len(spec.children)
         current = 0
@@ -84,6 +104,11 @@ class StructureParser:
         spec: GroupSpec, counts: list[int], current: int, tag: str
     ) -> int | None:
         # The trigger (child 0) opens a repetition; seeing it again means a new repetition.
+        """Index of the first child from ``current`` on that ``tag`` opens, or ``None``.
+
+        Once the trigger has been seen, the search starts after it: the trigger again means a new
+        repetition, which the parent handles.
+        """
         start = max(current, 1) if counts[0] else current
         for index in range(start, len(spec.children)):
             if spec.children[index].trigger_tag == tag:
@@ -99,6 +124,7 @@ class StructureParser:
         position: int | None,
         issues: list[Issue],
     ) -> None:
+        """Report mandatory children in ``start ... stop - 1`` that never appeared."""
         for index in range(start, stop):
             child = spec.children[index]
             if counts[index] == 0 and child.status.is_mandatory:
@@ -115,10 +141,12 @@ class StructureParser:
 
 
 def _where(spec: GroupSpec) -> str:
+    """Group name for messages: ``the message`` for the root, otherwise e.g. ``SG6``."""
     return "the message" if spec.name == ROOT_GROUP else spec.name
 
 
 def _unexpected(segment: Segment, spec: GroupSpec) -> Issue:
+    """Issue for a segment that fits nowhere at this point of the MIG order."""
     return Issue(
         stage=Stage.STRUCTURE,
         code="SEGMENT_NOT_ALLOWED_HERE",
@@ -150,6 +178,7 @@ def _check_number(
 
 
 def _too_many(child: SegmentSpec | GroupSpec, segment: Segment) -> Issue:
+    """Issue for the first repetition beyond the MIG maximum."""
     return Issue(
         stage=Stage.STRUCTURE,
         code="MAX_REPEAT_EXCEEDED",

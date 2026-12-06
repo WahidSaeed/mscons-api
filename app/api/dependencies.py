@@ -11,6 +11,7 @@ EDIFACT_MEDIA_TYPES = frozenset({"text/plain", "application/edifact"})
 
 
 def container(request: Request) -> Container:
+    """The app's ``Container`` (for ``Depends``), created once in ``create_app``."""
     result: Container = request.app.state.container
     return result
 

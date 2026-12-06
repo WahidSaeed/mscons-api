@@ -23,16 +23,23 @@ CREATE TABLE IF NOT EXISTS mscons_message (
 
 
 class Database:
+    """The SQLite file that stores accepted interchanges. Opens a new connection per use."""
+
     def __init__(self, path: str | Path) -> None:
+        """Remember the file path; nothing is opened yet."""
         self._path = Path(path)
 
     def initialize(self) -> None:
+        """Create the folder and the ``mscons_message`` table if they do not exist."""
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as connection:
             connection.executescript(SCHEMA)
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
+        """A connection for one ``with`` block: commits on success, rolls back on error, then
+        closes.
+        """
         connection = sqlite3.connect(self._path)
         connection.row_factory = sqlite3.Row
         try:

@@ -24,6 +24,7 @@ class ProblemError(Exception):
         kind: str | None = None,
         **extensions: Any,
     ) -> None:
+        """``kind`` becomes the problem ``type`` URI; ``extensions`` are extra JSON members."""
         super().__init__(title)
         self.status = status
         self.title = title
@@ -40,6 +41,7 @@ def problem_response(
     headers: dict[str, str] | None = None,
     **extensions: Any,
 ) -> JSONResponse:
+    """Build an ``application/problem+json`` response with type, title, status and detail."""
     body: dict[str, Any] = {
         "type": f"{PROBLEM_BASE}{kind}" if kind else "about:blank",
         "title": title,
@@ -52,18 +54,23 @@ def problem_response(
 
 
 def install_problem_handlers(app: FastAPI) -> None:
+    """Make every error answer as a problem document: our own, HTTP errors and invalid requests."""
+
     @app.exception_handler(ProblemError)
     async def _problem(_: Request, error: ProblemError) -> JSONResponse:
+        """``ProblemError`` raised by a route → its problem document."""
         return problem_response(
             error.status, error.title, error.detail, error.kind, **error.extensions
         )
 
     @app.exception_handler(StarletteHTTPException)
     async def _http(_: Request, error: StarletteHTTPException) -> JSONResponse:
+        """Framework HTTP errors (e.g. 404, 405) → problem document."""
         return problem_response(error.status_code, str(error.detail))
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, error: RequestValidationError) -> JSONResponse:
+        """FastAPI request validation errors → 422 problem document."""
         return problem_response(
             422, "Request is invalid", kind="invalid-request", errors=error.errors()
         )
