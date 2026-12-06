@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections import defaultdict
 from enum import Enum, auto
 
 from app.ahb.conditions import ConditionEvaluator
@@ -20,6 +20,8 @@ from app.mig.tree import GroupNode
 from app.validation_issues import Issue, Severity, Stage
 
 _ENVELOPE_TAGS = frozenset({"UNH", "UNT"})
+
+_ScopeInstance = tuple[EvaluationContext, GroupNode]
 
 
 class Requirement(Enum):
@@ -45,35 +47,36 @@ class AhbValidator:
     def validate(self, context: EvaluationContext) -> list[Issue]:
         use_case = context.use_case
         issues: list[Issue] = []
+        scopes = self._index_scopes(context)
         for rule in use_case.rules:
-            for scope_context, scope_node in self._scope_instances(rule.scope, context):
+            for scope_context, scope_node in scopes.get(rule.scope, []):
                 issues.extend(self._check_rule(rule, scope_context, scope_node))
         issues.extend(self._segments_outside_use_case(context))
         issues.extend(self._unresolved_conditions())
         return issues
 
     # -- scopes -----------------------------------------------------------------------
-    def _scope_instances(
-        self, scope: str, context: EvaluationContext
-    ) -> Iterator[tuple[EvaluationContext, GroupNode]]:
-        if scope == INTERCHANGE_SCOPE:
-            envelope = GroupNode(INTERCHANGE_SCOPE, [context.interchange.header])
-            yield context, envelope
-        elif scope == MESSAGE_SCOPE:
-            yield context, context.message
-        else:
-            yield from self._find_groups(scope, context.message, context)
+    def _index_scopes(self, context: EvaluationContext) -> dict[str, list[_ScopeInstance]]:
+        """Every scope instance a rule can name, found in one walk of the tree.
 
-    def _find_groups(
-        self, name: str, node: GroupNode, context: EvaluationContext
-    ) -> Iterator[tuple[EvaluationContext, GroupNode]]:
+        Keyed by scope (``interchange``, ``message``, ``SG5``, ``SG6`` ...); each entry holds
+        the group and a context whose lineage remembers the enclosing groups, in message order.
+        """
+        envelope = GroupNode(INTERCHANGE_SCOPE, [context.interchange.header])
+        index: dict[str, list[_ScopeInstance]] = defaultdict(list)
+        index[INTERCHANGE_SCOPE].append((context, envelope))
+        index[MESSAGE_SCOPE].append((context, context.message))
+        self._collect_groups(context.message, context, index)
+        return index
+
+    def _collect_groups(
+        self, node: GroupNode, context: EvaluationContext, index: dict[str, list[_ScopeInstance]]
+    ) -> None:
         for child in node.children:
             if isinstance(child, GroupNode):
                 child_context = context.within(child.name, child)
-                if child.name == name:
-                    yield child_context, child
-                else:
-                    yield from self._find_groups(name, child, child_context)
+                index[child.name].append((child_context, child))
+                self._collect_groups(child, child_context, index)
 
     # -- segment rules ----------------------------------------------------------------
     def _check_rule(
