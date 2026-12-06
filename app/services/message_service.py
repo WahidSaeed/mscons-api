@@ -61,6 +61,8 @@ class MessageService:
             )
         except DuplicateInterchangeError as duplicate:
             return Duplicate(duplicate.existing_id)
+        except Exception as ex:
+            return Rejected(ex)
         return Accepted(stored)
 
     def validate(self, text: str) -> ProcessingReport:
