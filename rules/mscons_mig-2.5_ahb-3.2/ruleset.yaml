@@ -1,4 +1,4 @@
-# One BDEW release = one rule set. A new release is a new folder (or POST /rule-sets),
+# One BDEW release = one rule set. A new release is a new folder under rules/,
 # never an edit of this one: old messages must still validate against the old rules.
 rule_set:
   message_type: MSCONS
